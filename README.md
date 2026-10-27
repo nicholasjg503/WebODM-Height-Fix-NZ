@@ -96,6 +96,12 @@ There's also an experimental command-line option, `--find-changes`, that outline
 
 For comparing ground surfaces, process your task in WebODM with **`dtm`** turned on (Task options > `dtm: true`). It also helps to turn on **`pc-classify`**. A DSM is the top surface, including trees, roofs and cars, so contours and TINs made from it look nothing like LINZ's bare-ground contours, and trees show up as "change". When the download includes `dtm.tif`, this tool lines it up against LINZ's bare-ground DEM, exports the DTM, and builds the change map from it.
 
+### Turn on rolling-shutter correction
+
+Most DJI drones (Mini, Air and Mavic models) have a **rolling shutter**. Each photo is read out line by line while the drone is moving. If WebODM doesn't correct for it, the whole model **bends**: it can be accurate in each small area but off by metres across the site. In WebODM, tick **Task options > `rolling-shutter`** and leave `rolling-shutter-readout` at 0, so WebODM uses its own value for your camera.
+
+On a test site flown with a DJI Air 2S, switching it on took the fit to LINZ from ±0.77 m to **±0.17 m**, and the accuracy note from ±2.3 m to **±0.5 m**. The building platform and the slip beside it then showed up correctly in the change map. If your accuracy note comes out much worse than about ±0.5 m, check this first. After that, try ground control points.
+
 Tick **Also export the point cloud and 3D model** to get corrected copies of these files too:
 
 | File | Corrected? |
