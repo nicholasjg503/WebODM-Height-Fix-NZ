@@ -22,7 +22,7 @@ a = Analysis(
     datas=datas,
     binaries=binaries,
     hiddenimports=hiddenimports,
-    excludes=["matplotlib", "IPython", "pytest", "PIL"],
+    excludes=["matplotlib", "IPython", "pytest"],
 )
 pyz = PYZ(a.pure)
 exe = EXE(

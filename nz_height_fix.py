@@ -38,7 +38,7 @@ import zipfile
 
 import numpy as np
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 APP_NAME = "WebODM Height Fix NZ"
 HELP_URL = "https://github.com/nicholasjg503/WebODM-Height-Fix-NZ#readme"
 
@@ -1134,9 +1134,10 @@ def _write_ortho(src_path, out, out_crs):
                 ds.close()
 
 
-def _write_png_copy(tif, png):
+def _write_png_copy(tif, png, key=None):
     """Transparent PNG of an RGBA GeoTIFF, placed by a .pgw world file and .prj, for CAD
-    programs (BricsCAD, AutoCAD) that ignore GeoTIFF no-data and transparency."""
+    programs (BricsCAD, AutoCAD) that ignore GeoTIFF no-data and transparency. An RGBA key
+    picture (h, w, 4) goes beside the map on the right; the map itself stays where it was."""
     import rasterio
     from pyproj import CRS
     from pyproj.enums import WktVersion
@@ -1145,6 +1146,12 @@ def _write_png_copy(tif, png):
         if src.count == 3:
             a = np.concatenate([a, (src.dataset_mask() > 0)[None].astype(np.uint8) * 255])
         T, crs = src.transform, src.crs
+    if key is not None:
+        gap = key.shape[1] // 8
+        canvas = np.zeros((4, max(a.shape[1], key.shape[0]), a.shape[2] + gap + key.shape[1]), np.uint8)
+        canvas[:, :a.shape[1], :a.shape[2]] = a[:4]
+        canvas[:, :key.shape[0], a.shape[2] + gap:] = np.moveaxis(key, -1, 0)
+        a = canvas
     with rasterio.Env(GDAL_PAM_ENABLED="NO"):  # no .aux.xml clutter
         with rasterio.open(png, "w", driver="PNG", width=a.shape[2], height=a.shape[1],
                            count=4, dtype="uint8") as dst:
@@ -1757,20 +1764,78 @@ def detect_change_areas(change, transform, crs, al, log, surface_change=None, or
             "counts": counts}
 
 
-CHANGE_SPAN = 2.0  # m - the colour scale runs from -2 m (dark red) to +2 m (dark blue)
-# ColorBrewer "RdBu" (red = lower now ... white ... blue = higher now)
-_RDBU = np.array([(103, 0, 31), (178, 24, 43), (214, 96, 77), (244, 165, 130), (253, 219, 199),
-                  (247, 247, 247), (209, 229, 240), (146, 197, 222), (67, 147, 195),
-                  (33, 102, 172), (5, 48, 97)], dtype=np.float64)
+CHANGE_SPAN = 2.0  # m - the colour scale runs from -2 m (dark green, cut) to +2 m (dark red, fill)
+# green = lower now (cut) ... white ... red = higher now (fill): the green half of ColorBrewer
+# "PRGn" and the red half of "RdBu"
+_CUT_FILL = np.array([(0, 68, 27), (27, 120, 55), (90, 174, 97), (166, 219, 160), (217, 240, 211),
+                      (247, 247, 247), (253, 219, 199), (244, 165, 130), (214, 96, 77),
+                      (178, 24, 43), (103, 0, 31)], dtype=np.float64)
 
 
 def _change_colours(values, span=CHANGE_SPAN):
-    """RGB (uint8, shape (3,) + values.shape) for height changes on the fixed red-blue scale."""
-    t = (np.clip(np.nan_to_num(values), -span, span) / span + 1) / 2 * (len(_RDBU) - 1)
-    i = np.clip(np.floor(t).astype(int), 0, len(_RDBU) - 2)
+    """RGB (uint8, shape (3,) + values.shape) for height changes on the fixed green-red scale."""
+    t = (np.clip(np.nan_to_num(values), -span, span) / span + 1) / 2 * (len(_CUT_FILL) - 1)
+    i = np.clip(np.floor(t).astype(int), 0, len(_CUT_FILL) - 2)
     f = (t - i)[..., None]
-    rgb = _RDBU[i] * (1 - f) + _RDBU[i + 1] * f
+    rgb = _CUT_FILL[i] * (1 - f) + _CUT_FILL[i + 1] * f
     return np.moveaxis(np.round(rgb).astype(np.uint8), -1, 0)
+
+
+def _font(px, bold=False):
+    from PIL import ImageFont
+    for f in (("arialbd.ttf", "segoeuib.ttf") if bold else ("arial.ttf", "segoeui.ttf")):
+        try:
+            return ImageFont.truetype(f, px)
+        except OSError:
+            pass
+    return ImageFont.load_default(px)
+
+
+def _change_key(map_height, span, notes):
+    """The colour key as an RGBA picture (shape (h, w, 4)) sized to sit beside a map
+    map_height pixels tall: estimated fill (red) at the top, cut (green) at the bottom."""
+    import textwrap
+    from PIL import Image, ImageDraw
+    fs = int(np.clip(map_height / 45, 11, 40))  # text size follows the map
+    pad, bar_w, bar_h = fs, fs * 2, fs * 16
+    w = fs * 17
+    title, body = _font(int(fs * 1.15), bold=True), _font(fs)
+    small = _font(int(fs * 0.85))
+    wrap = lambda s, f: textwrap.wrap(s, max(12, int((w - 2 * pad) / (f.size * 0.5))))
+    head = wrap("Estimated cut / fill depth since LINZ LiDAR (m)", title)
+    foot = [ln for s in ["White = no change. Blank = not measurable (trees, buildings, water, "
+                         "map edge)."] + list(notes) for ln in wrap(s, small) + [""]]
+    line = lambda f: int(f.size * 1.3)
+    top = pad + len(head) * line(title) + fs // 2 + line(body) + fs // 2
+    h = top + bar_h + fs + line(body) + fs + len(foot) * line(small) + pad
+    img = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, w - 1, h - 1], outline=(90, 90, 90, 255), width=max(1, fs // 12))
+    y = pad
+    for ln in head:
+        d.text((pad, y), ln, fill=(0, 0, 0, 255), font=title)
+        y += line(title)
+    fill_c, cut_c = tuple(_CUT_FILL[-2].astype(int)), tuple(_CUT_FILL[1].astype(int))
+    d.text((pad, top - line(body) - fs // 2), "FILL (ground higher now)", fill=fill_c + (255,), font=body)
+    vals = np.linspace(span, -span, bar_h)  # top of the bar = +span
+    bar = np.moveaxis(_change_colours(vals, span), 0, -1)[:, None, :].repeat(bar_w, axis=1)
+    img.paste(Image.fromarray(bar, "RGB"), (pad, top))
+    d.rectangle([pad, top, pad + bar_w, top + bar_h], outline=(90, 90, 90, 255), width=1)
+    n = int(round(2 * span / (0.1 if span < 1 else 0.5)))  # ticks every 0.1 m or 0.5 m
+    for k, v in enumerate(np.linspace(span, -span, n + 1)):
+        yy = top + round(k * (bar_h - 1) / n)
+        d.line([pad + bar_w, yy, pad + bar_w + fs // 2, yy], fill=(0, 0, 0, 255), width=max(1, fs // 12))
+        label = "0" if abs(v) < 1e-9 else (f"{v:+.1f}") + " m"
+        if k in (0, n):
+            label += " or more"
+        d.text((pad + bar_w + fs, yy), label, fill=(0, 0, 0, 255), font=body, anchor="lm")
+    y = top + bar_h + fs
+    d.text((pad, y), "CUT (ground lower now)", fill=cut_c + (255,), font=body)
+    y += line(body) + fs
+    for ln in foot:
+        d.text((pad, y), ln, fill=(60, 60, 60, 255), font=small)
+        y += line(small)
+    return np.asarray(img)
 
 
 def write_change_colour(det, out_root, name, out_crs, ortho_tif, log, span=CHANGE_SPAN, tag="",
@@ -1796,14 +1861,18 @@ def write_change_colour(det, out_root, name, out_crs, ortho_tif, log, span=CHANG
                        alpha="PREMULTIPLIED", compress="deflate", tiled=True, blockxsize=512,
                        blockysize=512) as dst:
         dst.write(np.concatenate([rgb, alpha[None]]))
-    _write_png_copy(base + ".tif", base + ".png")
+    notes = det.get("accuracy") or [f"noise about +/-{det['sigma']:.2f} m: smaller differences "
+                                    "aren't real change"]
+    key = _change_key(h, span, notes)
+    _write_png_copy(base + ".tif", base + ".png", key=key)
 
-    # legend, as DXF, just to the right of the map so it lands beside it in CAD
+    # legend, as DXF, to the right of the map and the PNG's own key so it lands beside them in CAD
     import ezdxf
     from ezdxf import colors as dxf_colors
     from rasterio.transform import array_bounds
     south, west = array_bounds(h, w, T)[1], array_bounds(h, w, T)[0]
     east, north = array_bounds(h, w, T)[2], array_bounds(h, w, T)[3]
+    east += (key.shape[1] * 9 // 8) * abs(T.a)
     size = max(2.0, round((north - south) / 30, 1))  # box height, scaled to the map
     doc = ezdxf.new("R2010", setup=True)
     doc.header["$INSUNITS"] = 6
@@ -1820,15 +1889,14 @@ def write_change_colour(det, out_root, name, out_crs, ortho_tif, log, span=CHANG
         hatch.dxf.true_color = dxf_colors.rgb2int((r, g, b))
         hatch.paths.add_polyline_path([(x0, yb), (x0 + 2 * size, yb), (x0 + 2 * size, yb + size),
                                        (x0, yb + size)], is_closed=True)
-        label = (f"{v:+.2f}" if span < 1 else f"{v:+.1f}") + (" or more (higher now)" if k == 0 else
-                               " or more (lower now)" if k == len(steps) - 1 else "")
+        label = (f"{v:+.2f}" if span < 1 else f"{v:+.1f}") + (" or more (fill, higher now)" if k == 0
+                                                               else " or more (cut, lower now)"
+                                                               if k == len(steps) - 1 else "")
         msp.add_text(label, dxfattribs={"layer": "CHANGE_LEGEND", "height": size * 0.5}).set_placement(
             (x0 + 2.4 * size, yb + 0.25 * size))
     msp.add_text("blank = not measurable (trees, buildings, water, map edge)",
                  dxfattribs={"layer": "CHANGE_LEGEND", "height": size * 0.4}).set_placement(
         (x0, y0 - (len(steps) + 1) * size))
-    notes = det.get("accuracy") or [f"noise about +/-{det['sigma']:.2f} m: smaller differences "
-                                    "aren't real change"]
     for j, line in enumerate(notes):
         msp.add_text(line, dxfattribs={"layer": "CHANGE_LEGEND", "height": size * 0.4}).set_placement(
             (x0, y0 - (len(steps) + 1.8 + 0.8 * j) * size))
@@ -1851,13 +1919,19 @@ def write_change_colour(det, out_root, name, out_crs, ortho_tif, log, span=CHANG
         col = _change_colours(vals, span).astype(np.float64)
         img[:, m] = img[:, m] * 0.3 + col[:, m] * 0.7
         img[:, ~inside] = 255
+        pkey = np.moveaxis(_change_key(shp[0], span, notes)[..., :3], -1, 0)
+        gap = pkey.shape[2] // 8
+        full = np.full((3, max(shp[0], pkey.shape[1]), shp[1] + gap + pkey.shape[2]), 255.0)
+        full[:, :shp[0], :shp[1]] = img
+        full[:, :pkey.shape[1], shp[1] + gap:] = pkey
         preview = os.path.join(out_root, f"{name} - change since LINZ preview{tag}.png")
         with rasterio.Env(GDAL_PAM_ENABLED="NO"):
-            with rasterio.open(preview, "w", driver="PNG", width=shp[1], height=shp[0], count=3,
-                               dtype="uint8") as dst:
-                dst.write(np.clip(img, 0, 255).astype(np.uint8))
-    log(f"    wrote {os.path.basename(base)}.tif + transparent .png/.pgw for CAD (red = lower, "
-        f"blue = higher, +/-{span:g} m scale), a DXF legend" + (" and a preview" if preview else ""))
+            with rasterio.open(preview, "w", driver="PNG", width=full.shape[2], height=full.shape[1],
+                               count=3, dtype="uint8") as dst:
+                dst.write(np.clip(full, 0, 255).astype(np.uint8))
+    log(f"    wrote {os.path.basename(base)}.tif + transparent .png/.pgw with a depth key for CAD "
+        f"(green = cut, red = fill, +/-{span:g} m scale), a DXF legend"
+        + (" and a preview" if preview else ""))
     return preview
 
 
@@ -2296,7 +2370,7 @@ def _describe_result(result, check, out_dir):
                 + (f" (+{result['CHECK']} to check next to bush)" if result.get("CHECK") else "")
                 + ".")
     elif result.get("preview") and not check:
-        msg += ("\nThe change map since the LINZ LiDAR is ready (red = lower now, blue = higher) "
+        msg += ("\nThe change map since the LINZ LiDAR is ready (green = cut, red = fill) "
                 "- click \"Open change preview\" to see it.")
     if result.get("accuracy"):
         msg += (f"\nAccuracy: heights about +/-{result['accuracy']:.1f} m (95%) compared with "
@@ -2410,7 +2484,7 @@ def gui():
             outp.set(os.path.normpath(p))
 
     ttk.Button(s2, text="Change...", command=pick_out_dir).grid(row=2, column=1)
-    ttk.Label(s2, text="You'll get the orthophoto and a red-blue map of change since the LINZ LiDAR "
+    ttk.Label(s2, text="You'll get the orthophoto and a green-red (cut-fill) map of change since the LINZ LiDAR "
                        "(GeoTIFF + transparent PNG for CAD), and the elevation model in NZVD2016.",
               style="Hint.TLabel").grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
     cf = ttk.Frame(s2)
@@ -2674,6 +2748,8 @@ def _selftest():
     x, y = Transformer.from_crs("EPSG:4326", "EPSG:2193", always_xy=True).transform(174.76, -36.85)
     if topo50_sheet(x, y) is None:
         sys.exit(3)
+    if _change_key(500, CHANGE_SPAN, ["test"]).shape[2] != 4:  # Pillow and a font for the key
+        sys.exit(5)
     n = GeoidGrid(find_geoid_grid(log=lambda m: None)).undulation(174.76, -36.85)[0]
     sys.exit(0 if 30 < n < 40 else 4)  # Auckland N is about 34-35 m
 
