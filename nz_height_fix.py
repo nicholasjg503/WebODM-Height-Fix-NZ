@@ -1380,7 +1380,7 @@ def export_maps(files, out_root, name, mode, offset, geoid, task_crs, check, log
         summary["preview"] = write_change_colour(det, out_root, name, out_crs, ortho_out, log)
         # a sensitive version too, for shallow slips and slumps (0.2-0.5 m)
         write_change_colour(det, out_root, name, out_crs, ortho_out, log, span=0.5,
-                            tag=", 0.5 m", legend_slot=1, make_preview=False)
+                            tag=", 0.5 m", make_preview=False)
     if det is not None and det.get("areas"):
         write_change_outputs(det, out_root, name, out_crs, ortho_out, log)
     return summary
@@ -1839,11 +1839,11 @@ def _change_key(map_height, span, notes):
 
 
 def write_change_colour(det, out_root, name, out_crs, ortho_tif, log, span=CHANGE_SPAN, tag="",
-                        legend_slot=0, make_preview=True):
+                        make_preview=True):
     """The cleaned change map as a coloured picture for CAD: '<name> - change since LINZ
     (colour<tag>).tif' + transparent .png/.pgw/.prj (blank = not measurable) on a +/-span m
-    scale, a DXF legend beside the map (legend_slot shifts it right so several sit side by side),
-    and optionally a preview over the orthophoto. Returns the preview's path."""
+    scale with a depth key beside the map in the PNG, and optionally a preview over the
+    orthophoto. Returns the preview's path."""
     import rasterio
     from pyproj import CRS
     grid, T, crs = det["resid"], det["transform"], det["crs"]
@@ -1865,42 +1865,6 @@ def write_change_colour(det, out_root, name, out_crs, ortho_tif, log, span=CHANG
                                     "aren't real change"]
     key = _change_key(h, span, notes)
     _write_png_copy(base + ".tif", base + ".png", key=key)
-
-    # legend, as DXF, to the right of the map and the PNG's own key so it lands beside them in CAD
-    import ezdxf
-    from ezdxf import colors as dxf_colors
-    from rasterio.transform import array_bounds
-    south, west = array_bounds(h, w, T)[1], array_bounds(h, w, T)[0]
-    east, north = array_bounds(h, w, T)[2], array_bounds(h, w, T)[3]
-    east += (key.shape[1] * 9 // 8) * abs(T.a)
-    size = max(2.0, round((north - south) / 30, 1))  # box height, scaled to the map
-    doc = ezdxf.new("R2010", setup=True)
-    doc.header["$INSUNITS"] = 6
-    msp = doc.modelspace()
-    doc.layers.add("CHANGE_LEGEND", color=7)
-    x0, y0 = east + 2 * size + legend_slot * 14 * size, north - 2 * size
-    msp.add_text(f"Change since LINZ LiDAR (m), +/-{span:g} m scale",
-                 dxfattribs={"layer": "CHANGE_LEGEND", "height": size * 0.6}).set_placement((x0, y0 + size))
-    steps = np.linspace(span, -span, 9)
-    for k, v in enumerate(steps):
-        yb = y0 - (k + 1) * size
-        hatch = msp.add_hatch(dxfattribs={"layer": "CHANGE_LEGEND"})
-        r, g, b = (int(c) for c in _change_colours(np.array([v]), span)[:, 0])
-        hatch.dxf.true_color = dxf_colors.rgb2int((r, g, b))
-        hatch.paths.add_polyline_path([(x0, yb), (x0 + 2 * size, yb), (x0 + 2 * size, yb + size),
-                                       (x0, yb + size)], is_closed=True)
-        label = (f"{v:+.2f}" if span < 1 else f"{v:+.1f}") + (" or more (fill, higher now)" if k == 0
-                                                               else " or more (cut, lower now)"
-                                                               if k == len(steps) - 1 else "")
-        msp.add_text(label, dxfattribs={"layer": "CHANGE_LEGEND", "height": size * 0.5}).set_placement(
-            (x0 + 2.4 * size, yb + 0.25 * size))
-    msp.add_text("blank = not measurable (trees, buildings, water, map edge)",
-                 dxfattribs={"layer": "CHANGE_LEGEND", "height": size * 0.4}).set_placement(
-        (x0, y0 - (len(steps) + 1) * size))
-    for j, line in enumerate(notes):
-        msp.add_text(line, dxfattribs={"layer": "CHANGE_LEGEND", "height": size * 0.4}).set_placement(
-            (x0, y0 - (len(steps) + 1.8 + 0.8 * j) * size))
-    doc.saveas(os.path.join(out_root, f"{name} - change since LINZ legend{tag}.dxf"))
 
     # preview: the colours over the orthophoto
     preview = None
@@ -1930,8 +1894,7 @@ def write_change_colour(det, out_root, name, out_crs, ortho_tif, log, span=CHANG
                                count=3, dtype="uint8") as dst:
                 dst.write(np.clip(full, 0, 255).astype(np.uint8))
     log(f"    wrote {os.path.basename(base)}.tif + transparent .png/.pgw with a depth key for CAD "
-        f"(green = cut, red = fill, +/-{span:g} m scale), a DXF legend"
-        + (" and a preview" if preview else ""))
+        f"(green = cut, red = fill, +/-{span:g} m scale)" + (" and a preview" if preview else ""))
     return preview
 
 
