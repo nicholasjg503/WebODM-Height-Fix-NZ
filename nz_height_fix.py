@@ -38,7 +38,7 @@ import zipfile
 
 import numpy as np
 
-__version__ = "1.2.2"
+__version__ = "1.2.3"
 APP_NAME = "WebODM Height Fix NZ"
 HELP_URL = "https://github.com/nicholasjg503/WebODM-Height-Fix-NZ#readme"
 
@@ -1764,16 +1764,16 @@ def detect_change_areas(change, transform, crs, al, log, surface_change=None, or
             "counts": counts}
 
 
-CHANGE_SPAN = 2.0  # m - the colour scale runs from -2 m (dark green, cut) to +2 m (dark red, fill)
-# green = lower now (cut) ... white ... red = higher now (fill): the green half of ColorBrewer
-# "PRGn" and the red half of "RdBu"
-_CUT_FILL = np.array([(0, 68, 27), (27, 120, 55), (90, 174, 97), (166, 219, 160), (217, 240, 211),
-                      (247, 247, 247), (253, 219, 199), (244, 165, 130), (214, 96, 77),
-                      (178, 24, 43), (103, 0, 31)], dtype=np.float64)
+CHANGE_SPAN = 2.0  # m - the colour scale runs from -2 m (dark red, cut) to +2 m (dark green, fill)
+# red = lower now (cut) ... white ... green = higher now (fill), the usual earthworks convention:
+# the red half of ColorBrewer "RdBu" and the green half of "PRGn"
+_CUT_FILL = np.array([(103, 0, 31), (178, 24, 43), (214, 96, 77), (244, 165, 130), (253, 219, 199),
+                      (247, 247, 247), (217, 240, 211), (166, 219, 160), (90, 174, 97),
+                      (27, 120, 55), (0, 68, 27)], dtype=np.float64)
 
 
 def _change_colours(values, span=CHANGE_SPAN):
-    """RGB (uint8, shape (3,) + values.shape) for height changes on the fixed green-red scale."""
+    """RGB (uint8, shape (3,) + values.shape) for height changes on the fixed red-green scale."""
     t = (np.clip(np.nan_to_num(values), -span, span) / span + 1) / 2 * (len(_CUT_FILL) - 1)
     i = np.clip(np.floor(t).astype(int), 0, len(_CUT_FILL) - 2)
     f = (t - i)[..., None]
@@ -1793,7 +1793,7 @@ def _font(px, bold=False):
 
 def _change_key(map_height, span, notes):
     """The colour key as an RGBA picture (shape (h, w, 4)) sized to sit beside a map
-    map_height pixels tall: estimated fill (red) at the top, cut (green) at the bottom."""
+    map_height pixels tall: estimated fill (green) at the top, cut (red) at the bottom."""
     import textwrap
     from PIL import Image, ImageDraw
     fs = int(np.clip(map_height / 45, 11, 40))  # text size follows the map
@@ -1894,7 +1894,7 @@ def write_change_colour(det, out_root, name, out_crs, ortho_tif, log, span=CHANG
                                count=3, dtype="uint8") as dst:
                 dst.write(np.clip(full, 0, 255).astype(np.uint8))
     log(f"    wrote {os.path.basename(base)}.tif + transparent .png/.pgw with a depth key for CAD "
-        f"(green = cut, red = fill, +/-{span:g} m scale)" + (" and a preview" if preview else ""))
+        f"(red = cut, green = fill, +/-{span:g} m scale)" + (" and a preview" if preview else ""))
     return preview
 
 
@@ -2333,7 +2333,7 @@ def _describe_result(result, check, out_dir):
                 + (f" (+{result['CHECK']} to check next to bush)" if result.get("CHECK") else "")
                 + ".")
     elif result.get("preview") and not check:
-        msg += ("\nThe change map since the LINZ LiDAR is ready (green = cut, red = fill) "
+        msg += ("\nThe change map since the LINZ LiDAR is ready (red = cut, green = fill) "
                 "- click \"Open change preview\" to see it.")
     if result.get("accuracy"):
         msg += (f"\nAccuracy: heights about +/-{result['accuracy']:.1f} m (95%) compared with "
@@ -2447,7 +2447,7 @@ def gui():
             outp.set(os.path.normpath(p))
 
     ttk.Button(s2, text="Change...", command=pick_out_dir).grid(row=2, column=1)
-    ttk.Label(s2, text="You'll get the orthophoto and a green-red (cut-fill) map of change since the LINZ LiDAR "
+    ttk.Label(s2, text="You'll get the orthophoto and a red-green (cut-fill) map of change since the LINZ LiDAR "
                        "(GeoTIFF + transparent PNG for CAD), and the elevation model in NZVD2016.",
               style="Hint.TLabel").grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
     cf = ttk.Frame(s2)
